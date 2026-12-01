@@ -7,6 +7,8 @@ import ChartJS from 'chart.js/auto';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
+import {createFrameScheduler} from './utils/FrameScheduler.js';
+
 import {decodeFloat32, accumulateMax, reduceMax} from './utils/Spectrum.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
@@ -52,12 +54,9 @@ const callbacks = {};
 
 const canvasEl = ref(null);
 
+const frameScheduler = createFrameScheduler(() => renderFrame(), FRAME_INTERVAL);
+
 let chartInstance = null;
-
-let frameId = 0;
-let frameTime = -Infinity;
-let dirty = false;
-
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* FUNCTIONS                                                                                                          */
 /*--------------------------------------------------------------------------------------------------------------------*/
@@ -152,16 +151,11 @@ const updatePlot = () => {
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const renderFrame = (time) => {
+const renderFrame = () => {
 
-    frameId = requestAnimationFrame(renderFrame);
-
-    if(dirty && time - frameTime >= FRAME_INTERVAL && chartInstance.chartArea)
+    if(chartInstance.chartArea)
     {
         updatePlot();
-
-        dirty = false;
-        frameTime = time;
     }
 };
 
@@ -186,7 +180,7 @@ for(const variable of props.variables1)
             state.frequency = frequency;
 
             datasets.clear();
-            dirty = true;
+            frameScheduler.request();
         }
 
         /*------------------------------------------------------------------------------------------------------------*/
@@ -224,7 +218,7 @@ for(const variable of props.variables1)
             accumulateMax(dataset.maximum, spectrumData);
 
             dataset.pending = true;
-            dirty = true;
+            frameScheduler.request();
         }
 
         /*------------------------------------------------------------------------------------------------------------*/
@@ -244,7 +238,7 @@ watch(() => [props.enabled, props.options], () => {
         }
     }
 
-    dirty = true;
+    frameScheduler.request();
 
 }, {deep: true});
 
@@ -273,7 +267,7 @@ onMounted(() => {
             parsing: false,
             onResize: () => {
 
-                dirty = true;
+                frameScheduler.request();
             },
             responsive: true,
             maintainAspectRatio: false,
@@ -335,7 +329,7 @@ onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    frameId = requestAnimationFrame(renderFrame);
+    frameScheduler.request();
 
     console.log('Hello from Frequency Sink');
 
@@ -364,7 +358,7 @@ onBeforeUnmount(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    cancelAnimationFrame(frameId);
+    frameScheduler.cancel();
 
     chartInstance?.destroy();
 

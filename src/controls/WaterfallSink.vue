@@ -7,6 +7,8 @@ import ChartJS from 'chart.js/auto';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
+import {createFrameScheduler} from './utils/FrameScheduler.js';
+
 import {decodeFloat32, WaterfallHistory} from './utils/Spectrum.js';
 
 import {WaterfallRenderer} from './utils/WaterfallRenderer.js';
@@ -56,13 +58,12 @@ const history = new WaterfallHistory(WATERFALL_HEIGHT, WATERFALL_INTERVAL);
 const canvasEl = ref(null);
 const imageEl = ref(null);
 
+const frameScheduler = createFrameScheduler(() => renderFrame(), FRAME_INTERVAL);
+
 let chartInstance = null;
 let renderer = null;
 
-let frameId = 0;
-let frameTime = -Infinity;
 let axesDirty = true;
-let dirty = true;
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* FUNCTIONS                                                                                                          */
@@ -132,11 +133,9 @@ const renderWaterfall = () => {
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const renderFrame = (time) => {
+const renderFrame = () => {
 
-    frameId = requestAnimationFrame(renderFrame);
-
-    if(dirty && time - frameTime >= FRAME_INTERVAL && chartInstance.chartArea)
+    if(chartInstance.chartArea)
     {
         if(axesDirty)
         {
@@ -146,9 +145,6 @@ const renderFrame = (time) => {
         }
 
         renderWaterfall();
-
-        dirty = false;
-        frameTime = time;
     }
 };
 
@@ -177,7 +173,7 @@ const callback = (data) => {
         history.reset(size, time);
         renderer.reset();
         axesDirty = true;
-        dirty = true;
+        frameScheduler.request();
     }
 
     /*----------------------------------------------------------------------------------------------------------------*/
@@ -186,7 +182,7 @@ const callback = (data) => {
     {
         history.push(spectrumData, time);
 
-        dirty = true;
+        frameScheduler.request();
     }
 };
 
@@ -195,7 +191,7 @@ const callback = (data) => {
 watch(() => [props.enabled, props.options], () => {
 
     axesDirty = true;
-    dirty = true;
+    frameScheduler.request();
 
 }, {deep: true});
 
@@ -224,7 +220,7 @@ onMounted(() => {
             animation: false,
             onResize: () => {
 
-                dirty = true;
+                frameScheduler.request();
             },
             responsive: true,
             maintainAspectRatio: false,
@@ -288,7 +284,7 @@ onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    frameId = requestAnimationFrame(renderFrame);
+    frameScheduler.request();
 
     console.log('Hello from Waterfall Sink');
 
@@ -311,7 +307,7 @@ onBeforeUnmount(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    cancelAnimationFrame(frameId);
+    frameScheduler.cancel();
 
     chartInstance?.destroy();
 
