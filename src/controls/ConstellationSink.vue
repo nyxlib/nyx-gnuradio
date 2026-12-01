@@ -39,7 +39,8 @@ const props = defineProps({
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 const FRAME_INTERVAL = 1000.0 / 30.0;
-const POINT_CAPACITY = 8192;
+const POINT_CAPACITY = 1024;
+const MAX_POINT_CAPACITY = 65536;
 const POINT_SIZE = 2.0;
 
 const POINT_COLORS = ['#36a2eb', '#ff6384', '#ffcd56', '#4bc0c0', '#9966ff', '#ff9f40'];
@@ -57,7 +58,6 @@ const imageEl = ref(null);
 const frameScheduler = createFrameScheduler(() => renderFrame(), FRAME_INTERVAL);
 
 let chartInstance = null;
-let expiryTimer = null;
 let axesDirty = true;
 
 /*--------------------------------------------------------------------------------------------------------------------*/
@@ -74,6 +74,10 @@ const getOption = (name, fallback) => {
 
     return Number.isFinite(value) ? value : fallback;
 };
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+const getPointCount = () => Math.max(1, Math.min(MAX_POINT_CAPACITY, Math.floor(getOption('num-points', POINT_CAPACITY))));
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
@@ -164,51 +168,16 @@ const renderConstellation = () => {
 
 const renderFrame = () => {
 
-    if(!chartInstance.chartArea)
+    if(chartInstance.chartArea)
     {
-        return;
-    }
+        if(axesDirty)
+        {
+            updateAxes();
 
-    /*----------------------------------------------------------------------------------------------------------------*/
+            axesDirty = false;
+        }
 
-    clearTimeout(expiryTimer);
-
-    expiryTimer = null;
-
-    if(axesDirty)
-    {
-        updateAxes();
-
-        axesDirty = false;
-    }
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    const time = performance.now();
-    const persistence = Math.max(0.05, getOption('persistence', 1.0)) * 1000.0;
-
-    let nextExpiry = Infinity;
-
-    for(const plot of plots.values())
-    {
-        plot.expire(time, persistence);
-
-        nextExpiry = Math.min(nextExpiry, plot.nextExpiry(persistence));
-    }
-
-    renderConstellation();
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    if(Number.isFinite(nextExpiry))
-    {
-        expiryTimer = setTimeout(() => {
-
-            expiryTimer = null;
-
-            frameScheduler.request();
-
-        }, Math.max(1.0, nextExpiry - performance.now()));
+        renderConstellation();
     }
 };
 
@@ -238,12 +207,12 @@ for(const variable of props.variables1)
 
         if(!plot)
         {
-            plot = new TConstellation(POINT_CAPACITY);
+            plot = new TConstellation(getPointCount());
 
             plots.set(variable, plot);
         }
 
-        if(plot.push(samples, performance.now()))
+        if(plot.push(samples))
         {
             frameScheduler.request();
         }
@@ -254,8 +223,12 @@ for(const variable of props.variables1)
 
 watch(() => [props.enabled, props.options], () => {
 
+    const capacity = getPointCount();
+
     for(const [variable, plot] of plots)
     {
+        plot.resize(capacity);
+
         if(!props.enabled[variable])
         {
             plot.clear();
@@ -383,8 +356,6 @@ onBeforeUnmount(() => {
     /*----------------------------------------------------------------------------------------------------------------*/
 
     frameScheduler.cancel();
-
-    clearTimeout(expiryTimer);
 
     chartInstance?.destroy();
 

@@ -136,9 +136,9 @@ export default {
                 },
                 {
                     type: 'number',
-                    name: 'persistence',
-                    label: 'Persistence [s]',
-                    defaultValue: 1.0
+                    name: 'num-points',
+                    label: 'Number of points (1–65536)',
+                    defaultValue: 1024
                 }
             ],
             ConstellationSink
