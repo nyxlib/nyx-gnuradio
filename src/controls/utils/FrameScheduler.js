@@ -2,6 +2,8 @@
 
 export const createFrameScheduler = (render, interval) => {
 
+    /*----------------------------------------------------------------------------------------------------------------*/
+
     let frameId = null;
     let timerId = null;
     let frameTime = -Infinity;

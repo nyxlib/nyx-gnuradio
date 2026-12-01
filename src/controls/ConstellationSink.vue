@@ -11,7 +11,7 @@ import {createFrameScheduler} from './utils/FrameScheduler.js';
 
 import {decodeFloat32} from './utils/Spectrum.js';
 
-import {ConstellationHistory} from './utils/Constellation.js';
+import {TConstellation} from './sinks/TConstellation.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* VARIABLES                                                                                                          */
@@ -46,7 +46,7 @@ const POINT_COLORS = ['#36a2eb', '#ff6384', '#ffcd56', '#4bc0c0', '#9966ff', '#f
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const histories = new Map();
+const plots = new Map();
 const callbacks = {};
 
 /*--------------------------------------------------------------------------------------------------------------------*/
@@ -120,9 +120,19 @@ const renderConstellation = () => {
     /*----------------------------------------------------------------------------------------------------------------*/
 
     const context = canvas.getContext('2d');
-    const size = POINT_SIZE * dpr;
-    const xScale = area.width * dpr / (scales.x.max - scales.x.min);
-    const yScale = area.height * dpr / (scales.y.max - scales.y.min);
+    const bounds = {
+        left: area.left * dpr,
+        top: area.top * dpr,
+        width: area.width * dpr,
+        height: area.height * dpr,
+    };
+    const options = {
+        xMin: scales.x.min,
+        xMax: scales.x.max,
+        yMin: scales.y.min,
+        yMax: scales.y.max,
+        size: POINT_SIZE * dpr,
+    };
 
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.save();
@@ -135,31 +145,16 @@ const renderConstellation = () => {
     for(let i = 0; i < props.variables1.length; i++)
     {
         const variable = props.variables1[i];
-        const history = histories.get(variable);
+        const plot = plots.get(variable);
 
-        if(!history || !props.enabled[variable])
+        if(!plot || !props.enabled[variable])
         {
             continue;
         }
 
         context.fillStyle = POINT_COLORS[i % POINT_COLORS.length];
 
-        for(let j = 0; j < history.length; j++)
-        {
-            const index = (history.head + j) % history.capacity;
-            const real = history.samples[index * 2 + 0];
-            const imag = history.samples[index * 2 + 1];
-
-            if(real < scales.x.min || real > scales.x.max || imag < scales.y.min || imag > scales.y.max)
-            {
-                continue;
-            }
-
-            const x = area.left * dpr + (real - scales.x.min) * xScale;
-            const y = area.bottom * dpr - (imag - scales.y.min) * yScale;
-
-            context.fillRect(x - size / 2.0, y - size / 2.0, size, size);
-        }
+        plot.draw(context, bounds, options);
     }
 
     context.restore();
@@ -194,11 +189,11 @@ const renderFrame = () => {
 
     let nextExpiry = Infinity;
 
-    for(const history of histories.values())
+    for(const plot of plots.values())
     {
-        history.expire(time, persistence);
+        plot.expire(time, persistence);
 
-        nextExpiry = Math.min(nextExpiry, history.nextExpiry(persistence));
+        nextExpiry = Math.min(nextExpiry, plot.nextExpiry(persistence));
     }
 
     renderConstellation();
@@ -239,16 +234,16 @@ for(const variable of props.variables1)
 
         /*------------------------------------------------------------------------------------------------------------*/
 
-        let history = histories.get(variable);
+        let plot = plots.get(variable);
 
-        if(!history)
+        if(!plot)
         {
-            history = new ConstellationHistory(POINT_CAPACITY);
+            plot = new TConstellation(POINT_CAPACITY);
 
-            histories.set(variable, history);
+            plots.set(variable, plot);
         }
 
-        if(history.push(samples, performance.now()))
+        if(plot.push(samples, performance.now()))
         {
             frameScheduler.request();
         }
@@ -259,11 +254,11 @@ for(const variable of props.variables1)
 
 watch(() => [props.enabled, props.options], () => {
 
-    for(const [variable, history] of histories)
+    for(const [variable, plot] of plots)
     {
         if(!props.enabled[variable])
         {
-            history.clear();
+            plot.clear();
         }
     }
 

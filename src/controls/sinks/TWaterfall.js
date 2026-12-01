@@ -1,6 +1,6 @@
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-import {accumulateMax, reduceMax} from './Spectrum.js';
+import {accumulateMax, reduceMax} from '../utils/Spectrum.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
@@ -17,24 +17,98 @@ const colorMapJet = Array.from({length: 256}, (_, i) => {
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-export class WaterfallRenderer {
+export class TWaterfall
+{
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-    constructor(length)
+    constructor(length, interval)
     {
-        this.canvas = document.createElement('canvas');
-        this.context = this.canvas.getContext('2d');
-        this.canvas.height = length;
+        this.length = length;
+        this.interval = interval;
+        this.canvas = null;
+        this.context = null;
         this.lines = Array.from({length}, () => ({first: 0, last: 0, version: -1}));
         this.maximum = new Float32Array(0);
         this.reduced = new Float32Array(0);
         this.image = null;
         this.min = null;
         this.max = null;
+
+        this.clear(0, 0.0);
     }
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    reset()
+    clear(size = this.size, time = performance.now())
+    {
+        this.size = size;
+        this.rows = Array.from({length: this.length}, () => new Float32Array(size).fill(-Infinity));
+        this.latest = new Float32Array(size).fill(-Infinity);
+        this.versions = new Float64Array(this.length);
+        this.bucket = Math.floor(time / this.interval);
+        this.version = 0;
+
+        this.invalidate();
+    }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    advance(time)
+    {
+        const bucket = Math.max(this.bucket, Math.floor(time / this.interval));
+
+        for(let i = Math.max(this.bucket + 1, bucket - this.length + 1); i <= bucket; i++)
+        {
+            const index = i % this.length;
+
+            this.rows[index].fill(-Infinity);
+            this.versions[index] = ++this.version;
+        }
+
+        this.bucket = bucket;
+    }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    push(source, time)
+    {
+        if(source.length === 0)
+        {
+            return false;
+        }
+
+        if(source.length !== this.size)
+        {
+            this.clear(source.length, time);
+        }
+
+        const previous = this.bucket;
+
+        this.advance(time);
+
+        // Hold the last received spectrum between messages, without mixing it into the new bucket.
+
+        for(let i = Math.max(previous + 1, this.bucket - this.length + 1); i < this.bucket; i++)
+        {
+            this.rows[i % this.length].set(this.latest);
+        }
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        this.latest.set(source);
+
+        const index = this.bucket % this.length;
+
+        accumulateMax(this.rows[index], source);
+
+        this.versions[index] = ++this.version;
+
+        return true;
+    }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    invalidate()
     {
         for(const line of this.lines)
         {
@@ -46,6 +120,13 @@ export class WaterfallRenderer {
 
     resize(width, size, min, max)
     {
+        if(!this.canvas)
+        {
+            this.canvas = document.createElement('canvas');
+            this.context = this.canvas.getContext('2d');
+            this.canvas.height = this.length;
+        }
+
         if(this.canvas.width !== width || this.maximum.length !== size || this.min !== min || this.max !== max)
         {
             this.canvas.width = width;
@@ -55,13 +136,13 @@ export class WaterfallRenderer {
             this.min = min;
             this.max = max;
 
-            this.reset();
+            this.invalidate();
         }
     }
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    update(history, first, last, index)
+    update(first, last, index)
     {
         const line = this.lines[index];
 
@@ -69,7 +150,7 @@ export class WaterfallRenderer {
 
         for(let bucket = Math.max(0, first); bucket <= last; bucket++)
         {
-            version = Math.max(version, history.versions[bucket % history.length]);
+            version = Math.max(version, this.versions[bucket % this.length]);
         }
 
         if(line.first === first && line.last === last && line.version === version)
@@ -83,7 +164,7 @@ export class WaterfallRenderer {
 
         for(let bucket = Math.max(0, first); bucket <= last; bucket++)
         {
-            accumulateMax(this.maximum, history.rows[bucket % history.length]);
+            accumulateMax(this.maximum, this.rows[bucket % this.length]);
         }
 
         /*------------------------------------------------------------------------------------------------------------*/
@@ -114,9 +195,10 @@ export class WaterfallRenderer {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    draw(context, history, bounds, min, max)
+    draw(context, bounds, options)
     {
         const {left, top, width, height} = bounds;
+        const {min, max} = options;
 
         if(width <= 0 || height <= 0 || !Number.isFinite(min) || !Number.isFinite(max) || max <= min)
         {
@@ -125,10 +207,10 @@ export class WaterfallRenderer {
 
         /*------------------------------------------------------------------------------------------------------------*/
 
-        this.resize(width, history.rows[0].length, min, max);
+        this.resize(width, this.size, min, max);
 
-        const count = Math.min(history.length, height);
-        const start = history.bucket - history.length + 1;
+        const count = Math.min(this.length, height);
+        const start = this.bucket - this.length + 1;
 
         context.imageSmoothingEnabled = false;
 
@@ -136,17 +218,19 @@ export class WaterfallRenderer {
         {
             // Every covered time bucket contributes, including when several lines share a pixel.
 
-            const first = start + Math.floor(y * history.length / count);
-            const last = start + Math.ceil((y + 1) * history.length / count) - 1;
-            const index = ((first % history.length) + history.length) % history.length;
+            const first = start + Math.floor(y * this.length / count);
+            const last = start + Math.ceil((y + 1) * this.length / count) - 1;
+            const index = ((first % this.length) + this.length) % this.length;
             const y1 = top + Math.round(y * height / count);
             const y2 = top + Math.round((y + 1) * height / count);
 
-            this.update(history, first, last, index);
+            this.update(first, last, index);
 
             context.drawImage(this.canvas, 0, index, width, 1, left, y1, width, y2 - y1);
         }
     }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
 }
 
 /*--------------------------------------------------------------------------------------------------------------------*/

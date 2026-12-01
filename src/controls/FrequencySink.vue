@@ -9,7 +9,9 @@ import ChartJS from 'chart.js/auto';
 
 import {createFrameScheduler} from './utils/FrameScheduler.js';
 
-import {decodeFloat32, accumulateMax, reduceMax} from './utils/Spectrum.js';
+import {decodeFloat32} from './utils/Spectrum.js';
+
+import {TFrequency} from './sinks/TFrequency.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* VARIABLES                                                                                                          */
@@ -47,7 +49,7 @@ const state = {
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const datasets = new Map();
+const plots = new Map();
 const callbacks = {};
 
 /*--------------------------------------------------------------------------------------------------------------------*/
@@ -57,51 +59,12 @@ const canvasEl = ref(null);
 const frameScheduler = createFrameScheduler(() => renderFrame(), FRAME_INTERVAL);
 
 let chartInstance = null;
+
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* FUNCTIONS                                                                                                          */
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 const getCssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-
-/*--------------------------------------------------------------------------------------------------------------------*/
-
-const updateDataset = (dataset, width, startFreq) => {
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    if(dataset.pending)
-    {
-        dataset.latest.set(dataset.maximum);
-        dataset.maximum.fill(-Infinity);
-        dataset.pending = false;
-    }
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    const size = dataset.latest.length;
-    const length = Math.min(width, size);
-
-    if(dataset.plot.data.length !== length)
-    {
-        dataset.reduced = new Float32Array(length);
-        dataset.plot.data = Array.from({length}, () => ({x: 0.0, y: 0.0}));
-    }
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    reduceMax(dataset.latest, dataset.reduced);
-
-    const points = dataset.plot.data;
-    const step = state.samp_rate / size;
-
-    for(let i = 0; i < length; i++)
-    {
-        points[i].x = startFreq + Math.floor(i * size / length) * step;
-        points[i].y = Number.isFinite(dataset.reduced[i]) ? dataset.reduced[i] : null;
-    }
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-};
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
@@ -126,23 +89,21 @@ const updatePlot = () => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    const plots = [];
+    const datasets = [];
 
     for(const variable of props.variables1)
     {
-        const dataset = datasets.get(variable);
+        const plot = plots.get(variable);
 
-        if(dataset && props.enabled[variable])
+        if(plot && props.enabled[variable])
         {
-            updateDataset(dataset, width, startFreq);
-
-            plots.push(dataset.plot);
+            datasets.push(plot.update(width, startFreq, state.samp_rate));
         }
     }
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    chartInstance.data.datasets = plots;
+    chartInstance.data.datasets = datasets;
 
     chartInstance.update('none');
 
@@ -179,45 +140,28 @@ for(const variable of props.variables1)
             state.samp_rate = sampRate;
             state.frequency = frequency;
 
-            datasets.clear();
+            plots.clear();
             frameScheduler.request();
         }
 
         /*------------------------------------------------------------------------------------------------------------*/
 
-        if(spectrumData.length === 0)
+        if(spectrumData.length === 0 || !props.enabled[variable])
         {
             return;
         }
 
-        let dataset = datasets.get(variable);
+        let plot = plots.get(variable);
 
-        if(!dataset || dataset.latest.length !== spectrumData.length)
+        if(!plot)
         {
-            dataset = {
-                latest: new Float32Array(spectrumData.length),
-                maximum: new Float32Array(spectrumData.length).fill(-Infinity),
-                reduced: new Float32Array(0),
-                pending: false,
-                plot: {
-                    label: variable,
-                    data: [],
-                    borderWidth: 1,
-                },
-            };
+            plot = new TFrequency(variable);
 
-            datasets.set(variable, dataset);
+            plots.set(variable, plot);
         }
 
-        /*------------------------------------------------------------------------------------------------------------*/
-
-        dataset.latest.set(spectrumData);
-
-        if(props.enabled[variable])
+        if(plot.push(spectrumData))
         {
-            accumulateMax(dataset.maximum, spectrumData);
-
-            dataset.pending = true;
             frameScheduler.request();
         }
 
@@ -229,12 +173,11 @@ for(const variable of props.variables1)
 
 watch(() => [props.enabled, props.options], () => {
 
-    for(const [variable, dataset] of datasets)
+    for(const [variable, plot] of plots)
     {
         if(!props.enabled[variable])
         {
-            dataset.maximum.fill(-Infinity);
-            dataset.pending = false;
+            plot.clear();
         }
     }
 

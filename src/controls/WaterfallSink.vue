@@ -9,9 +9,9 @@ import ChartJS from 'chart.js/auto';
 
 import {createFrameScheduler} from './utils/FrameScheduler.js';
 
-import {decodeFloat32, WaterfallHistory} from './utils/Spectrum.js';
+import {decodeFloat32} from './utils/Spectrum.js';
 
-import {WaterfallRenderer} from './utils/Waterfall.js';
+import {TWaterfall} from './sinks/TWaterfall.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* VARIABLES                                                                                                          */
@@ -51,17 +51,13 @@ const state = {
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const history = new WaterfallHistory(WATERFALL_HEIGHT, WATERFALL_INTERVAL);
-
-/*--------------------------------------------------------------------------------------------------------------------*/
-
 const canvasEl = ref(null);
 const imageEl = ref(null);
 
 const frameScheduler = createFrameScheduler(() => renderFrame(), FRAME_INTERVAL);
 
 let chartInstance = null;
-let renderer = null;
+let plot = null;
 
 let axesDirty = true;
 
@@ -127,7 +123,7 @@ const renderWaterfall = () => {
         const min = Number(props.options['y-min']);
         const max = Number(props.options['y-max']);
 
-        renderer.draw(context, history, {left, top, width, height}, min, max);
+        plot.draw(context, {left, top, width, height}, {min, max});
     }
 };
 
@@ -160,18 +156,17 @@ const callback = (data) => {
 
     const sampRate = sampRateData.length === 1 && Number.isFinite(sampRateData[0]) ? sampRateData[0] : state.samp_rate;
     const frequency = frequencyData.length === 1 && Number.isFinite(frequencyData[0]) ? frequencyData[0] : state.frequency;
-    const size = spectrumData.length > 0 ? spectrumData.length : history.rows[0].length;
+    const size = spectrumData.length > 0 ? spectrumData.length : plot.size;
     const time = performance.now();
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    if(sampRate !== state.samp_rate || frequency !== state.frequency || size !== history.rows[0].length)
+    if(sampRate !== state.samp_rate || frequency !== state.frequency || size !== plot.size)
     {
         state.samp_rate = sampRate;
         state.frequency = frequency;
 
-        history.reset(size, time);
-        renderer.reset();
+        plot.clear(size, time);
         axesDirty = true;
         frameScheduler.request();
     }
@@ -180,7 +175,7 @@ const callback = (data) => {
 
     if(spectrumData.length > 0 && props.enabled[props.variables1[0]])
     {
-        history.push(spectrumData, time);
+        plot.push(spectrumData, time);
 
         frameScheduler.request();
     }
@@ -203,9 +198,9 @@ onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    renderer = new WaterfallRenderer(WATERFALL_HEIGHT);
+    plot = new TWaterfall(WATERFALL_HEIGHT, WATERFALL_INTERVAL);
 
-    history.reset(0, performance.now());
+    plot.clear(0, performance.now());
 
     const textColor = getCssVar('--bs-fg-body');
 
