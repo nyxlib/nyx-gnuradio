@@ -11,7 +11,7 @@ import {createFrameScheduler} from './utils/FrameScheduler.js';
 
 import {decodeFloat32, WaterfallHistory} from './utils/Spectrum.js';
 
-import {WaterfallRenderer} from './utils/WaterfallRenderer.js';
+import {WaterfallRenderer} from './utils/Waterfall.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* VARIABLES                                                                                                          */

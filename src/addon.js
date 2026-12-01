@@ -2,6 +2,7 @@
 
 import FrequencySink from './controls/FrequencySink.vue';
 import WaterfallSink from './controls/WaterfallSink.vue';
+import ConstellationSink from './controls/ConstellationSink.vue';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
@@ -87,6 +88,60 @@ export default {
                 }
             ],
             WaterfallSink
+        );
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        addon.registerControl(
+            addonName,
+            'constellation-sink-control',
+            'Constellation Sink',
+            'stream',
+            [
+                {
+                    type: 'string',
+                    name: 'x-axis-label',
+                    label: 'X axis label',
+                    defaultValue: 'In-phase (I)'
+                },
+                {
+                    type: 'string',
+                    name: 'y-axis-label',
+                    label: 'Y axis label',
+                    defaultValue: 'Quadrature (Q)'
+                },
+                {
+                    type: 'number',
+                    name: 'x-min',
+                    label: 'X min',
+                    defaultValue: -2.0
+                },
+                {
+                    type: 'number',
+                    name: 'x-max',
+                    label: 'X max',
+                    defaultValue: +2.0
+                },
+                {
+                    type: 'number',
+                    name: 'y-min',
+                    label: 'Y min',
+                    defaultValue: -2.0
+                },
+                {
+                    type: 'number',
+                    name: 'y-max',
+                    label: 'Y max',
+                    defaultValue: +2.0
+                },
+                {
+                    type: 'number',
+                    name: 'persistence',
+                    label: 'Persistence [s]',
+                    defaultValue: 1.0
+                }
+            ],
+            ConstellationSink
         );
 
         /*------------------------------------------------------------------------------------------------------------*/
