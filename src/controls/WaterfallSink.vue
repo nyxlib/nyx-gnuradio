@@ -184,7 +184,7 @@ onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    const textColor = getCssVar('--bs-body-color');
+    const textColor = getCssVar('--bs-fg-body');
 
     const borderColor = getCssVar('--bs-border-color');
 
