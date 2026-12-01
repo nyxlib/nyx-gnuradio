@@ -1,9 +1,15 @@
 <script setup>
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-import {ref, inject, reactive, onMounted, onBeforeUnmount} from 'vue';
+import {ref, inject, watch, onMounted, onBeforeUnmount} from 'vue';
 
 import ChartJS from 'chart.js/auto';
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+import {decodeFloat32, WaterfallHistory} from './utils/Spectrum.js';
+
+import {WaterfallRenderer} from './utils/WaterfallRenderer.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* VARIABLES                                                                                                          */
@@ -30,16 +36,33 @@ const props = defineProps({
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const state = reactive({
+const FRAME_INTERVAL = 1000.0 / 30.0;
+const WATERFALL_HEIGHT = 200;
+const WATERFALL_INTERVAL = 50.0;
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+const state = {
     samp_rate: 0.0,
     frequency: 0.0,
-});
+};
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+const history = new WaterfallHistory(WATERFALL_HEIGHT, WATERFALL_INTERVAL);
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 const canvasEl = ref(null);
+const imageEl = ref(null);
 
 let chartInstance = null;
+let renderer = null;
+
+let frameId = 0;
+let frameTime = -Infinity;
+let axesDirty = true;
+let dirty = true;
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* FUNCTIONS                                                                                                          */
@@ -49,140 +72,144 @@ const getCssVar = (name) => getComputedStyle(document.documentElement).getProper
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const decodeFloat32 = (u8) => {
+const updateAxes = () => {
 
-    const aligned = new Uint8Array(u8.length);
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-    aligned.set(u8);
+    const startFreq = state.frequency - state.samp_rate / 2.0;
+    const scales = chartInstance.options.scales;
 
-    return new Float32Array(aligned.buffer);
-};
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-/*--------------------------------------------------------------------------------------------------------------------*/
+    scales.x.min = state.samp_rate > 0.0 ? startFreq : undefined;
+    scales.x.max = state.samp_rate > 0.0 ? startFreq + state.samp_rate : undefined;
+    scales.x.title.text = props.options['x-axis-label'];
+    scales.y.title.text = props.options['y-axis-label'];
 
-const WATERFALL_HEIGHT = 200;
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-let buffer = [];
-
-/*--------------------------------------------------------------------------------------------------------------------*/
-
-const colorMapJet = Array.from({length: 256}, (_, i) => {
-
-    const t = i / 255.0;
-
-    return [
-        Math.round(255.0 * Math.max(Math.min(1.5 - Math.abs(4.0 * t - 3.0), 1.0), 0.0)),
-        Math.round(255.0 * Math.max(Math.min(1.5 - Math.abs(4.0 * t - 2.0), 1.0), 0.0)),
-        Math.round(255.0 * Math.max(Math.min(1.5 - Math.abs(4.0 * t - 1.0), 1.0), 0.0)),
-    ];
-});
-
-/*--------------------------------------------------------------------------------------------------------------------*/
-
-const scaleDB = (value, min, max) => {
-
-    if(value <= min) return 0.000;
-    if(value >= max) return 255.0;
-
-    return Math.round((value - min) / (max - min) * 255.0);
+    chartInstance.update('none');
 };
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 const renderWaterfall = () => {
 
-    if(!props.enabled[props.variables1[0]])
-    {
-        return;
-    }
-
     /*----------------------------------------------------------------------------------------------------------------*/
 
+    const canvas = imageEl.value;
     const area = chartInstance.chartArea;
 
-    const dpr = window.devicePixelRatio || 1.0;
-
-    const top = Math.round(area.top * dpr) + Math.round(dpr);
-    const left = Math.round(area.left * dpr) + Math.round(dpr);
-    const width = Math.round(area.width * dpr) - Math.round(dpr);
-    const height = Math.round(area.height * dpr) - Math.round(dpr);
-
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    const ctx = canvasEl.value.getContext('2d');
-
-    const image = ctx.createImageData(width, height);
-
-    const data = image.data;
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    const min = props.options['y-min'];
-    const max = props.options['y-max'];
-
-    /*----------------------------------------------------------------------------------------------------------------*/
-
-    for(let y = 0; y < height; y++)
+    if(canvas.width !== chartInstance.canvas.width || canvas.height !== chartInstance.canvas.height)
     {
-        const row = buffer[Math.floor(y * buffer.length / height)];
-
-        for(let x = 0; x < width; x++)
-        {
-            const index = Math.floor(x * row.length / width);
-
-            const value = scaleDB(row[index], min, max);
-
-            const [r, g, b] = colorMapJet[value];
-
-            const i = 4 * (y * width + x);
-
-            data[i + 0] = r;
-            data[i + 1] = g;
-            data[i + 2] = b;
-            data[i + 3] = 255;
-        }
+        canvas.width = chartInstance.canvas.width;
+        canvas.height = chartInstance.canvas.height;
     }
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
-    ctx.putImageData(image, left, top);
+    const context = canvas.getContext('2d');
+
+    context.clearRect(0, 0, canvas.width, canvas.height);
 
     /*----------------------------------------------------------------------------------------------------------------*/
+
+    if(props.enabled[props.variables1[0]])
+    {
+        const dpr = chartInstance.currentDevicePixelRatio;
+        const left = Math.round(area.left * dpr);
+        const top = Math.round(area.top * dpr);
+        const width = Math.round(area.right * dpr) - left;
+        const height = Math.round(area.bottom * dpr) - top;
+        const min = Number(props.options['y-min']);
+        const max = Number(props.options['y-max']);
+
+        renderer.draw(context, history, {left, top, width, height}, min, max);
+    }
+};
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+const renderFrame = (time) => {
+
+    frameId = requestAnimationFrame(renderFrame);
+
+    if(dirty && time - frameTime >= FRAME_INTERVAL && chartInstance.chartArea)
+    {
+        if(axesDirty)
+        {
+            updateAxes();
+
+            axesDirty = false;
+        }
+
+        renderWaterfall();
+
+        dirty = false;
+        frameTime = time;
+    }
 };
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 const callback = (data) => {
 
-    const array1 = decodeFloat32(data[0x0F0EF2C0]);
-    if(array1.length === 1) {
-        state.samp_rate = array1[0];
+    const sampRateData = decodeFloat32(data[0x0F0EF2C0]);
+    const frequencyData = decodeFloat32(data[0x1551E55F]);
+    const spectrumData = decodeFloat32(data[0x0092418B]);
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    const sampRate = sampRateData.length === 1 && Number.isFinite(sampRateData[0]) ? sampRateData[0] : state.samp_rate;
+    const frequency = frequencyData.length === 1 && Number.isFinite(frequencyData[0]) ? frequencyData[0] : state.frequency;
+    const size = spectrumData.length > 0 ? spectrumData.length : history.rows[0].length;
+    const time = performance.now();
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    if(sampRate !== state.samp_rate || frequency !== state.frequency || size !== history.rows[0].length)
+    {
+        state.samp_rate = sampRate;
+        state.frequency = frequency;
+
+        history.reset(size, time);
+        renderer.reset();
+        axesDirty = true;
+        dirty = true;
     }
 
-    const array2 = decodeFloat32(data[0x1551E55F]);
-    if(array2.length === 1) {
-        state.frequency = array2[0];
-    }
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-    const array3 = decodeFloat32(data[0x0092418B]);
-    if(array3.length > 0) {
+    if(spectrumData.length > 0 && props.enabled[props.variables1[0]])
+    {
+        history.push(spectrumData, time);
 
-        buffer.push(array3.slice());
-        if(buffer.length > WATERFALL_HEIGHT) {
-            buffer.shift();
-        }
-
-        renderWaterfall();
+        dirty = true;
     }
 };
 
 /*--------------------------------------------------------------------------------------------------------------------*/
-/* INITIALIZE                                                                                                         */
+
+watch(() => [props.enabled, props.options], () => {
+
+    axesDirty = true;
+    dirty = true;
+
+}, {deep: true});
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+/* INITIALIZATION                                                                                                     */
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
+
+    renderer = new WaterfallRenderer(WATERFALL_HEIGHT);
+
+    history.reset(0, performance.now());
 
     const textColor = getCssVar('--bs-fg-body');
 
@@ -195,6 +222,10 @@ onMounted(() => {
         data: {datasets: []},
         options: {
             animation: false,
+            onResize: () => {
+
+                dirty = true;
+            },
             responsive: true,
             maintainAspectRatio: false,
             elements: {
@@ -225,15 +256,15 @@ onMounted(() => {
                     }
                 },
                 y: {
-                    min: 0x00000000000000,
-                    max: WATERFALL_HEIGHT,
+                    min: 0.0,
+                    max: WATERFALL_HEIGHT * WATERFALL_INTERVAL / 1000.0,
                     title: {
                         display: true,
                         color: textColor,
                         text: props.options['y-axis-label']
                     },
                     ticks: {
-                        reverse: true,
+                        callback: (value) => `${value} s`,
                         color: textColor
                     },
                     grid: {
@@ -257,6 +288,8 @@ onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
+    frameId = requestAnimationFrame(renderFrame);
+
     console.log('Hello from Waterfall Sink');
 
     nss.register(props.variables1[0], callback);
@@ -278,6 +311,8 @@ onBeforeUnmount(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
+    cancelAnimationFrame(frameId);
+
     chartInstance?.destroy();
 
     /*----------------------------------------------------------------------------------------------------------------*/
@@ -290,7 +325,10 @@ onBeforeUnmount(() => {
 
     <!-- *********************************************************************************************************** -->
 
-    <canvas class="h-100 w-100" ref="canvasEl"></canvas>
+    <div class="position-relative h-100 w-100">
+        <canvas class="h-100 w-100" ref="canvasEl"></canvas>
+        <canvas class="position-absolute top-0 start-0 h-100 w-100" ref="imageEl" style="pointer-events: none;"></canvas>
+    </div>
 
     <!-- *********************************************************************************************************** -->
 

@@ -1,9 +1,13 @@
 <script setup>
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-import {ref, inject, reactive, onMounted, onBeforeUnmount} from 'vue';
+import {ref, inject, watch, onMounted, onBeforeUnmount} from 'vue';
 
 import ChartJS from 'chart.js/auto';
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+import {decodeFloat32, accumulateMax, reduceMax} from './utils/Spectrum.js';
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* VARIABLES                                                                                                          */
@@ -30,17 +34,29 @@ const props = defineProps({
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const state = reactive({
+const FRAME_INTERVAL = 1000.0 / 30.0;
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+const state = {
     samp_rate: 0.0,
     frequency: 0.0,
-    datasets: {},
-});
+};
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+const datasets = new Map();
+const callbacks = {};
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
 const canvasEl = ref(null);
 
 let chartInstance = null;
+
+let frameId = 0;
+let frameTime = -Infinity;
+let dirty = false;
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* FUNCTIONS                                                                                                          */
@@ -50,83 +66,187 @@ const getCssVar = (name) => getComputedStyle(document.documentElement).getProper
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const decodeFloat32 = (u8) => {
+const updateDataset = (dataset, width, startFreq) => {
 
-    const aligned = new Uint8Array(u8.length);
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-    aligned.set(u8);
+    if(dataset.pending)
+    {
+        dataset.latest.set(dataset.maximum);
+        dataset.maximum.fill(-Infinity);
+        dataset.pending = false;
+    }
 
-    return new Float32Array(aligned.buffer);
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    const size = dataset.latest.length;
+    const length = Math.min(width, size);
+
+    if(dataset.plot.data.length !== length)
+    {
+        dataset.reduced = new Float32Array(length);
+        dataset.plot.data = Array.from({length}, () => ({x: 0.0, y: 0.0}));
+    }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    reduceMax(dataset.latest, dataset.reduced);
+
+    const points = dataset.plot.data;
+    const step = state.samp_rate / size;
+
+    for(let i = 0; i < length; i++)
+    {
+        points[i].x = startFreq + Math.floor(i * size / length) * step;
+        points[i].y = Number.isFinite(dataset.reduced[i]) ? dataset.reduced[i] : null;
+    }
+
+    /*----------------------------------------------------------------------------------------------------------------*/
 };
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-
 const updatePlot = () => {
 
-    if(chartInstance)
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    const area = chartInstance.chartArea;
+    const width = Math.max(1, Math.floor(area.width * chartInstance.currentDevicePixelRatio));
+    const startFreq = state.frequency - state.samp_rate / 2.0;
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    const scales = chartInstance.options.scales;
+
+    scales.x.min = state.samp_rate > 0.0 ? startFreq : undefined;
+    scales.x.max = state.samp_rate > 0.0 ? startFreq + state.samp_rate : undefined;
+    scales.y.min = props.options['y-min'];
+    scales.y.max = props.options['y-max'];
+    scales.x.title.text = props.options['x-axis-label'];
+    scales.y.title.text = props.options['y-axis-label'];
+
+    /*----------------------------------------------------------------------------------------------------------------*/
+
+    const plots = [];
+
+    for(const variable of props.variables1)
     {
-        /*------------------------------------------------------------------------------------------------------------*/
+        const dataset = datasets.get(variable);
 
-        const variables = Object.keys(state.datasets);
-
-        const n = variables.length > 0 ? state.datasets[variables[0]].length : 0;
-
-        if(n === 0)
+        if(dataset && props.enabled[variable])
         {
-            return;
+            updateDataset(dataset, width, startFreq);
+
+            plots.push(dataset.plot);
         }
+    }
 
-        /*------------------------------------------------------------------------------------------------------------*/
+    /*----------------------------------------------------------------------------------------------------------------*/
 
-        const df = state.samp_rate / n;
+    chartInstance.data.datasets = plots;
 
-        const startFreq = state.frequency - state.samp_rate / 2.0;
+    chartInstance.update('none');
 
-        chartInstance.data.labels = Array.from({length: n}, (_, i) => startFreq + i * df);
+    /*----------------------------------------------------------------------------------------------------------------*/
+};
 
-        /*------------------------------------------------------------------------------------------------------------*/
+/*--------------------------------------------------------------------------------------------------------------------*/
 
-        chartInstance.options.scales.x.min = startFreq + 0.0000000000000;
-        chartInstance.options.scales.x.max = startFreq + state.samp_rate;
+const renderFrame = (time) => {
 
-        chartInstance.data.datasets = Object.keys(state.datasets).filter((variable) => props.enabled[variable]).map((variable) => ({
-            label: variable,
-            data: state.datasets[variable],
-            borderWidth: 1,
-        }));
+    frameId = requestAnimationFrame(renderFrame);
 
-        chartInstance.update('none');
+    if(dirty && time - frameTime >= FRAME_INTERVAL && chartInstance.chartArea)
+    {
+        updatePlot();
 
-        /*------------------------------------------------------------------------------------------------------------*/
+        dirty = false;
+        frameTime = time;
     }
 };
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 
-const callbacks = {};
-
 for(const variable of props.variables1)
 {
     callbacks[variable] = (data) => {
 
-        const array1 = decodeFloat32(data[0x0F0EF2C0]);
-        if(array1.length === 1) {
-            state.samp_rate = array1[0];
+        const sampRateData = decodeFloat32(data[0x0F0EF2C0]);
+        const frequencyData = decodeFloat32(data[0x1551E55F]);
+        const spectrumData = decodeFloat32(data[0x0092418B]);
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        const sampRate = sampRateData.length === 1 && Number.isFinite(sampRateData[0]) ? sampRateData[0] : state.samp_rate;
+        const frequency = frequencyData.length === 1 && Number.isFinite(frequencyData[0]) ? frequencyData[0] : state.frequency;
+
+        if(sampRate !== state.samp_rate || frequency !== state.frequency)
+        {
+            state.samp_rate = sampRate;
+            state.frequency = frequency;
+
+            datasets.clear();
+            dirty = true;
         }
 
-        const array2 = decodeFloat32(data[0x1551E55F]);
-        if(array2.length === 1) {
-            state.frequency = array2[0];
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        if(spectrumData.length === 0)
+        {
+            return;
         }
 
-        const array3 = decodeFloat32(data[0x0092418B]);
-        if(array3.length > 0) {
-            state.datasets[variable] = array3;
-            updatePlot();
+        let dataset = datasets.get(variable);
+
+        if(!dataset || dataset.latest.length !== spectrumData.length)
+        {
+            dataset = {
+                latest: new Float32Array(spectrumData.length),
+                maximum: new Float32Array(spectrumData.length).fill(-Infinity),
+                reduced: new Float32Array(0),
+                pending: false,
+                plot: {
+                    label: variable,
+                    data: [],
+                    borderWidth: 1,
+                },
+            };
+
+            datasets.set(variable, dataset);
         }
+
+        /*------------------------------------------------------------------------------------------------------------*/
+
+        dataset.latest.set(spectrumData);
+
+        if(props.enabled[variable])
+        {
+            accumulateMax(dataset.maximum, spectrumData);
+
+            dataset.pending = true;
+            dirty = true;
+        }
+
+        /*------------------------------------------------------------------------------------------------------------*/
     };
 }
+
+/*--------------------------------------------------------------------------------------------------------------------*/
+
+watch(() => [props.enabled, props.options], () => {
+
+    for(const [variable, dataset] of datasets)
+    {
+        if(!props.enabled[variable])
+        {
+            dataset.maximum.fill(-Infinity);
+            dataset.pending = false;
+        }
+    }
+
+    dirty = true;
+
+}, {deep: true});
 
 /*--------------------------------------------------------------------------------------------------------------------*/
 /* INITIALIZATION                                                                                                     */
@@ -150,6 +270,11 @@ onMounted(() => {
         },
         options: {
             animation: false,
+            parsing: false,
+            onResize: () => {
+
+                dirty = true;
+            },
             responsive: true,
             maintainAspectRatio: false,
             elements: {
@@ -210,6 +335,8 @@ onMounted(() => {
 
     /*----------------------------------------------------------------------------------------------------------------*/
 
+    frameId = requestAnimationFrame(renderFrame);
+
     console.log('Hello from Frequency Sink');
 
     for(const variable of props.variables1)
@@ -236,6 +363,8 @@ onBeforeUnmount(() => {
     }
 
     /*----------------------------------------------------------------------------------------------------------------*/
+
+    cancelAnimationFrame(frameId);
 
     chartInstance?.destroy();
 
